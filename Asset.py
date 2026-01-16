@@ -6,35 +6,51 @@ import plotly.express as px
 from sklearn.linear_model import LinearRegression
 from sklearn.ensemble import RandomForestRegressor, IsolationForest
 from sklearn.preprocessing import StandardScaler
-from sklearn.metrics import mean_squared_error, r2_score
 from scipy.optimize import minimize
-import datetime
+from datetime import datetime, timedelta
 
 # Page configuration
 st.set_page_config(
-    page_title="Asset Management & Financial ML",
+    page_title="Asset Management Dashboard",
     page_icon="💼",
     layout="wide",
-    initial_sidebar_state="expanded"
+    initial_sidebar_state="collapsed"
 )
 
-# Custom CSS
+# Compact CSS
 st.markdown("""
 <style>
-    .main-header {
-        font-size: 3rem;
-        font-weight: bold;
-        background: linear-gradient(90deg, #667eea 0%, #764ba2 100%);
-        -webkit-background-clip: text;
-        -webkit-text-fill-color: transparent;
-        margin-bottom: 1rem;
-    }
+    .block-container {padding-top: 1rem; padding-bottom: 0rem;}
+    h1 {font-size: 1.8rem; margin: 0; padding: 0;}
+    h2 {font-size: 1.2rem; margin: 0.3rem 0;}
+    h3 {font-size: 1rem; margin: 0.2rem 0;}
+    .stTabs [data-baseweb="tab-list"] {gap: 8px;}
+    .stTabs [data-baseweb="tab"] {padding: 8px 16px; font-size: 0.9rem;}
     .metric-card {
         background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+        padding: 0.8rem;
+        border-radius: 8px;
+        color: white;
+        text-align: center;
+    }
+    .metric-card h3 {font-size: 0.75rem; margin: 0;}
+    .metric-card h2 {font-size: 1.3rem; margin: 0.2rem 0;}
+    .metric-card p {font-size: 0.7rem; margin: 0;}
+    div[data-testid="stMetricValue"] {font-size: 1.2rem;}
+    div[data-testid="stMetricLabel"] {font-size: 0.8rem;}
+    .summary-box {
+        background: linear-gradient(135deg, #f093fb 0%, #f5576c 100%);
         padding: 1.5rem;
         border-radius: 10px;
         color: white;
-        box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
+        margin: 1rem 0;
+    }
+    .recommendation-box {
+        background: #e0f7fa;
+        padding: 1rem;
+        border-radius: 8px;
+        border-left: 4px solid #00acc1;
+        margin: 0.5rem 0;
     }
 </style>
 """, unsafe_allow_html=True)
@@ -51,6 +67,7 @@ class AssetManagementML:
         # Portfolio data
         self.portfolio = pd.DataFrame({
             'Asset': ['BBCA', 'BBRI', 'TLKM', 'ASII', 'UNVR', 'BMRI', 'BBNI'],
+            'Sector': ['Banking', 'Banking', 'Telecom', 'Automotive', 'Consumer', 'Banking', 'Banking'],
             'Amount': [50000000, 40000000, 30000000, 25000000, 22000000, 20000000, 18000000],
             'Return': [12.5, 10.8, 8.5, 9.2, 7.8, 11.2, 9.8],
             'Risk': [15.2, 18.5, 12.3, 16.8, 10.5, 17.2, 14.8]
@@ -71,20 +88,15 @@ class AssetManagementML:
             'Price': prices
         })
         
-        # Financial ratios
-        self.financial_ratios = pd.DataFrame({
-            'Metric': ['ROE', 'ROA', 'Debt/Equity', 'Current Ratio', 'Quick Ratio', 
-                      'Profit Margin', 'Asset Turnover', 'EBITDA Margin'],
-            'Value': [18.5, 12.3, 0.65, 1.8, 1.2, 15.7, 0.85, 24.3],
-            'Benchmark': [15.0, 10.0, 0.80, 1.5, 1.0, 12.0, 0.80, 20.0]
-        })
-        
         return True
     
-    def portfolio_optimization(self):
-        returns = self.portfolio['Return'].values / 100
-        risks = self.portfolio['Risk'].values / 100
+    def portfolio_optimization(self, filtered_portfolio):
+        returns = filtered_portfolio['Return'].values / 100
+        risks = filtered_portfolio['Risk'].values / 100
         n_assets = len(returns)
+        
+        if n_assets < 2:
+            return 0, 0, 0, filtered_portfolio, np.array([[1]])
         
         corr_matrix = np.eye(n_assets)
         for i in range(n_assets):
@@ -96,6 +108,8 @@ class AssetManagementML:
         def neg_sharpe_ratio(weights):
             portfolio_return = np.dot(weights, returns)
             portfolio_risk = np.sqrt(np.dot(weights, np.dot(cov_matrix, weights)))
+            if portfolio_risk == 0:
+                return 0
             return -(portfolio_return / portfolio_risk)
         
         constraints = {'type': 'eq', 'fun': lambda x: np.sum(x) - 1}
@@ -108,19 +122,28 @@ class AssetManagementML:
         optimal_weights = result.x
         optimal_return = np.dot(optimal_weights, returns)
         optimal_risk = np.sqrt(np.dot(optimal_weights, np.dot(cov_matrix, optimal_weights)))
-        optimal_sharpe = optimal_return / optimal_risk
+        optimal_sharpe = optimal_return / optimal_risk if optimal_risk > 0 else 0
         
-        self.portfolio['Optimal_Allocation'] = optimal_weights * 100
+        filtered_portfolio = filtered_portfolio.copy()
+        filtered_portfolio['Optimal_Allocation'] = optimal_weights * 100
         
-        return optimal_return, optimal_risk, optimal_sharpe, corr_matrix
+        return optimal_return, optimal_risk, optimal_sharpe, filtered_portfolio, corr_matrix
     
-    def price_prediction(self, forecast_days=180):
+    def price_prediction(self, days_back, forecast_days):
         df = self.price_data.copy()
+        
+        if days_back > 0:
+            cutoff_date = df['Date'].max() - timedelta(days=days_back)
+            df = df[df['Date'] >= cutoff_date]
+        
         df['Day'] = range(len(df))
         df['MA_7'] = df['Price'].rolling(window=7).mean()
         df['MA_30'] = df['Price'].rolling(window=30).mean()
         df['Volatility'] = df['Price'].rolling(window=30).std()
         df = df.dropna()
+        
+        if len(df) < 50:
+            return None, None, df, 0, 0
         
         train_size = int(len(df) * 0.8)
         train = df[:train_size]
@@ -131,14 +154,10 @@ class AssetManagementML:
         X_test = test[['Day', 'MA_7', 'MA_30', 'Volatility']]
         y_test = test['Price']
         
-        lr_model = LinearRegression()
-        lr_model.fit(X_train, y_train)
-        lr_pred = lr_model.predict(X_test)
-        lr_rmse = np.sqrt(mean_squared_error(y_test, lr_pred))
-        lr_r2 = r2_score(y_test, lr_pred)
-        
-        rf_model = RandomForestRegressor(n_estimators=100, random_state=42)
+        rf_model = RandomForestRegressor(n_estimators=50, random_state=42)
         rf_model.fit(X_train, y_train)
+        
+        from sklearn.metrics import mean_squared_error, r2_score
         rf_pred = rf_model.predict(X_test)
         rf_rmse = np.sqrt(mean_squared_error(y_test, rf_pred))
         rf_r2 = r2_score(y_test, rf_pred)
@@ -153,38 +172,39 @@ class AssetManagementML:
         future_X = pd.DataFrame(future_features, columns=['Day', 'MA_7', 'MA_30', 'Volatility'])
         future_pred = rf_model.predict(future_X)
         
-        return {
-            'lr_rmse': lr_rmse, 'lr_r2': lr_r2,
-            'rf_rmse': rf_rmse, 'rf_r2': rf_r2,
-            'test_data': test,
-            'lr_pred': lr_pred,
-            'rf_pred': rf_pred,
-            'future_pred': future_pred,
-            'future_days': future_days
-        }
+        return future_pred, future_days, df, rf_rmse, rf_r2
     
-    def anomaly_detection(self):
+    def anomaly_detection(self, days_back):
         df = self.price_data.copy()
+        
+        if days_back > 0:
+            cutoff_date = df['Date'].max() - timedelta(days=days_back)
+            df = df[df['Date'] >= cutoff_date]
+        
         df['Returns'] = df['Price'].pct_change()
-        df['Volume'] = np.random.randint(1000000, 5000000, len(df))
         df = df.dropna()
         
-        features = ['Returns', 'Volume', 'Price']
+        if len(df) < 10:
+            return df, pd.DataFrame()
+        
+        features = ['Returns', 'Price']
         X = df[features].values
         X_scaled = self.scaler.fit_transform(X)
         
         iso_forest = IsolationForest(contamination=0.05, random_state=42)
         df['Anomaly'] = iso_forest.fit_predict(X_scaled)
-        df['Anomaly_Score'] = iso_forest.score_samples(X_scaled)
         
         anomalies = df[df['Anomaly'] == -1].copy()
         
         return df, anomalies
     
-    def monte_carlo_simulation(self, n_simulations=1000, days=252):
-        returns = self.portfolio['Return'].values / 100
-        risks = self.portfolio['Risk'].values / 100
-        weights = self.portfolio['Optimal_Allocation'].values / 100
+    def monte_carlo_simulation(self, filtered_portfolio, n_simulations):
+        if 'Optimal_Allocation' not in filtered_portfolio.columns:
+            return np.array([]), 0
+        
+        returns = filtered_portfolio['Return'].values / 100
+        risks = filtered_portfolio['Risk'].values / 100
+        weights = filtered_portfolio['Optimal_Allocation'].values / 100
         
         portfolio_return = np.dot(weights, returns)
         portfolio_risk = np.sqrt(np.dot(weights**2, risks**2))
@@ -194,13 +214,12 @@ class AssetManagementML:
         for i in range(n_simulations):
             random_returns = np.random.normal(portfolio_return/252, 
                                              portfolio_risk/np.sqrt(252), 
-                                             days)
+                                             252)
             simulations[i] = np.prod(1 + random_returns) - 1
         
         var_95 = np.percentile(simulations, 5)
-        var_99 = np.percentile(simulations, 1)
         
-        return simulations, var_95, var_99
+        return simulations, var_95
 
 @st.cache_resource
 def load_model():
@@ -208,302 +227,274 @@ def load_model():
 
 am = load_model()
 
-# Sidebar
-with st.sidebar:
-    st.image("https://img.icons8.com/fluency/96/000000/stocks-growth.png", width=80)
-    st.title("⚙️ Settings")
-    
-    if st.button("🔄 Load/Refresh Data", use_container_width=True):
-        am.generate_sample_data()
-        st.session_state.data_loaded = True
-        st.success("Data loaded successfully!")
-    
-    st.markdown("---")
-    
-    st.subheader("📊 Analysis Options")
-    forecast_days = st.slider("Forecast Days", 30, 365, 180)
-    n_simulations = st.slider("Monte Carlo Simulations", 100, 5000, 1000, 100)
-    
-    st.markdown("---")
-    st.info("💡 **Tip**: Gunakan tab untuk navigasi antar analisis")
-
-# Main header
-st.markdown('<h1 class="main-header">💼 Asset Management & Financial Analysis ML</h1>', 
-            unsafe_allow_html=True)
-st.markdown("**Powered by Machine Learning** | Real-time Portfolio Optimization & Risk Analysis")
-
-# Check if data is loaded
+# Auto-load data
 if not st.session_state.data_loaded:
-    st.warning("⚠️ Please load data first using the sidebar button")
+    am.generate_sample_data()
+    st.session_state.data_loaded = True
+
+# Header
+st.markdown("# 💼 Asset Management & Financial Analysis Dashboard")
+
+# DYNAMIC FILTERS
+st.markdown("### 🎛️ Dynamic Filters")
+
+filter_col1, filter_col2, filter_col3, filter_col4, filter_col5 = st.columns([2, 2, 1.5, 1.5, 1])
+
+with filter_col1:
+    selected_assets = st.multiselect(
+        "Select Assets",
+        options=am.portfolio['Asset'].tolist(),
+        default=am.portfolio['Asset'].tolist()[:5],
+        key='asset_filter'
+    )
+
+with filter_col2:
+    selected_sectors = st.multiselect(
+        "Select Sectors",
+        options=am.portfolio['Sector'].unique().tolist(),
+        default=am.portfolio['Sector'].unique().tolist(),
+        key='sector_filter'
+    )
+
+with filter_col3:
+    date_range = st.selectbox(
+        "Historical Period",
+        options=['30 Days', '90 Days', '180 Days', '1 Year', 'All'],
+        index=2,
+        key='date_range'
+    )
+
+with filter_col4:
+    forecast_period = st.selectbox(
+        "Forecast Period",
+        options=['30 Days', '60 Days', '90 Days', '180 Days'],
+        index=2,
+        key='forecast_period'
+    )
+
+with filter_col5:
+    sim_count = st.selectbox(
+        "Simulations",
+        options=[500, 1000, 2000],
+        index=0,
+        key='sim_count'
+    )
+
+# Process filters
+days_map = {'30 Days': 30, '90 Days': 90, '180 Days': 180, '1 Year': 365, 'All': 0}
+forecast_map = {'30 Days': 30, '60 Days': 60, '90 Days': 90, '180 Days': 180}
+
+days_back = days_map[date_range]
+forecast_days = forecast_map[forecast_period]
+
+# Filter portfolio
+filtered_portfolio = am.portfolio[
+    (am.portfolio['Asset'].isin(selected_assets)) & 
+    (am.portfolio['Sector'].isin(selected_sectors))
+].copy()
+
+if len(filtered_portfolio) == 0:
+    st.error("⚠️ No assets selected. Please select at least one asset.")
     st.stop()
 
-# Calculate metrics
-opt_return, opt_risk, opt_sharpe, corr_matrix = am.portfolio_optimization()
-total_value = am.portfolio['Amount'].sum()
-
-# Top metrics
-col1, col2, col3, col4 = st.columns(4)
-
-with col1:
-    st.markdown("""
-    <div class="metric-card">
-        <h3>💰 Total Assets</h3>
-        <h2>Rp {:.0f}M</h2>
-        <p>+12.5% YTD</p>
-    </div>
-    """.format(total_value / 1000000), unsafe_allow_html=True)
-
-with col2:
-    st.markdown("""
-    <div class="metric-card">
-        <h3>📈 Expected Return</h3>
-        <h2>{:.2f}%</h2>
-        <p>Optimized</p>
-    </div>
-    """.format(opt_return * 100), unsafe_allow_html=True)
-
-with col3:
-    st.markdown("""
-    <div class="metric-card">
-        <h3>⚠️ Portfolio Risk</h3>
-        <h2>{:.2f}%</h2>
-        <p>Moderate</p>
-    </div>
-    """.format(opt_risk * 100), unsafe_allow_html=True)
-
-with col4:
-    st.markdown("""
-    <div class="metric-card">
-        <h3>🎯 Sharpe Ratio</h3>
-        <h2>{:.2f}</h2>
-        <p>Excellent</p>
-    </div>
-    """.format(opt_sharpe), unsafe_allow_html=True)
+# Calculate all metrics
+opt_return, opt_risk, opt_sharpe, filtered_portfolio, corr_matrix = am.portfolio_optimization(filtered_portfolio)
+total_value = filtered_portfolio['Amount'].sum()
+future_pred, future_days, historical_df, rf_rmse, rf_r2 = am.price_prediction(days_back, forecast_days)
+df_anomaly, anomalies = am.anomaly_detection(days_back)
+simulations, var_95 = am.monte_carlo_simulation(filtered_portfolio, sim_count)
 
 st.markdown("---")
 
-# Tabs
-tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs([
-    "📊 Portfolio", "🔮 Predictions", "💰 Financial Analysis", 
-    "🔍 Anomaly Detection", "🎲 Risk Analysis", "📑 Reports"
+# TABS
+tab1, tab2, tab3, tab4, tab5 = st.tabs([
+    "📊 Portfolio Analysis", 
+    "🔮 Price Prediction", 
+    "🔍 Anomaly Detection", 
+    "🎲 Risk Analysis", 
+    "📋 Executive Summary"
 ])
 
-# TAB 1: Portfolio
+# TAB 1: Portfolio Analysis
 with tab1:
-    st.header("📊 Portfolio Optimization")
+    st.markdown("## 📊 Portfolio Optimization & Allocation")
     
-    col1, col2 = st.columns(2)
+    col1, col2, col3, col4 = st.columns(4)
+    with col1:
+        st.metric("Total Assets", f"Rp {total_value/1000000:.0f}M")
+    with col2:
+        st.metric("Expected Return", f"{opt_return*100:.2f}%")
+    with col3:
+        st.metric("Portfolio Risk", f"{opt_risk*100:.2f}%")
+    with col4:
+        st.metric("Sharpe Ratio", f"{opt_sharpe:.2f}")
+    
+    col1, col2 = st.columns([1, 1])
     
     with col1:
+        st.markdown("### Asset Allocation")
         fig = go.Figure(data=[go.Pie(
-            labels=am.portfolio['Asset'],
-            values=am.portfolio['Optimal_Allocation'],
-            hole=0.4,
-            marker=dict(colors=px.colors.qualitative.Set3)
+            labels=filtered_portfolio['Asset'],
+            values=filtered_portfolio['Optimal_Allocation'],
+            hole=0.5,
+            marker=dict(colors=px.colors.qualitative.Set3),
+            textinfo='label+percent',
+            textfont_size=11
         )])
-        fig.update_layout(title="Optimal Asset Allocation", height=400)
+        fig.update_layout(height=350, margin=dict(l=10, r=10, t=30, b=10))
         st.plotly_chart(fig, use_container_width=True)
-    
+        
     with col2:
+        st.markdown("### Risk-Return Profile")
         fig = go.Figure()
         fig.add_trace(go.Scatter(
-            x=am.portfolio['Risk'],
-            y=am.portfolio['Return'],
+            x=filtered_portfolio['Risk'],
+            y=filtered_portfolio['Return'],
             mode='markers+text',
             marker=dict(
-                size=am.portfolio['Optimal_Allocation'] * 5,
-                color=am.portfolio['Optimal_Allocation'],
+                size=filtered_portfolio['Optimal_Allocation'] * 5,
+                color=filtered_portfolio['Optimal_Allocation'],
                 colorscale='Viridis',
-                showscale=True
+                showscale=True,
+                colorbar=dict(title="Allocation %")
             ),
-            text=am.portfolio['Asset'],
+            text=filtered_portfolio['Asset'],
             textposition="top center"
         ))
         fig.update_layout(
-            title="Risk-Return Analysis",
+            height=350,
             xaxis_title="Risk (%)",
             yaxis_title="Return (%)",
-            height=400
+            margin=dict(l=10, r=10, t=30, b=10)
         )
         st.plotly_chart(fig, use_container_width=True)
     
-    st.subheader("📋 Portfolio Details")
-    display_df = am.portfolio.copy()
+    st.markdown("### Portfolio Details")
+    display_df = filtered_portfolio[['Asset', 'Sector', 'Amount', 'Return', 'Risk', 'Optimal_Allocation']].copy()
     display_df['Amount'] = display_df['Amount'].apply(lambda x: f"Rp {x/1000000:.1f}M")
-    display_df['Optimal_Allocation'] = display_df['Optimal_Allocation'].apply(lambda x: f"{x:.2f}%")
     display_df['Return'] = display_df['Return'].apply(lambda x: f"{x:.2f}%")
     display_df['Risk'] = display_df['Risk'].apply(lambda x: f"{x:.2f}%")
+    display_df['Optimal_Allocation'] = display_df['Optimal_Allocation'].apply(lambda x: f"{x:.2f}%")
     st.dataframe(display_df, use_container_width=True, hide_index=True)
     
-    st.subheader("🔗 Asset Correlation Matrix")
-    fig = go.Figure(data=go.Heatmap(
-        z=corr_matrix,
-        x=am.portfolio['Asset'],
-        y=am.portfolio['Asset'],
-        colorscale='RdBu',
-        zmid=0
-    ))
-    fig.update_layout(height=500)
-    st.plotly_chart(fig, use_container_width=True)
-
-# TAB 2: Predictions
-with tab2:
-    st.header("🔮 Price Prediction with Machine Learning")
-    
-    with st.spinner("Running ML models..."):
-        pred_results = am.price_prediction(forecast_days)
-    
-    col1, col2 = st.columns(2)
-    
-    with col1:
-        st.metric("Linear Regression R² Score", f"{pred_results['lr_r2']:.4f}")
-        st.metric("Linear Regression RMSE", f"{pred_results['lr_rmse']:.2f}")
-    
-    with col2:
-        st.metric("Random Forest R² Score", f"{pred_results['rf_r2']:.4f}")
-        st.metric("Random Forest RMSE", f"{pred_results['rf_rmse']:.2f}")
-    
-    fig = go.Figure()
-    
-    fig.add_trace(go.Scatter(
-        x=am.price_data['Date'],
-        y=am.price_data['Price'],
-        mode='lines',
-        name='Historical',
-        line=dict(color='blue', width=2)
-    ))
-    
-    fig.add_trace(go.Scatter(
-        x=pred_results['test_data']['Date'],
-        y=pred_results['rf_pred'],
-        mode='lines',
-        name='RF Prediction (Test)',
-        line=dict(color='green', width=2, dash='dash')
-    ))
-    
-    future_dates = pd.date_range(
-        am.price_data['Date'].iloc[-1], 
-        periods=len(pred_results['future_pred'])+1
-    )[1:]
-    
-    fig.add_trace(go.Scatter(
-        x=future_dates,
-        y=pred_results['future_pred'],
-        mode='lines',
-        name='Future Forecast',
-        line=dict(color='orange', width=2, dash='dot')
-    ))
-    
-    fig.update_layout(
-        title="Price History & ML Forecast",
-        xaxis_title="Date",
-        yaxis_title="Price (Rp)",
-        height=500,
-        hovermode='x unified'
-    )
-    
-    st.plotly_chart(fig, use_container_width=True)
-    
-    st.subheader("📊 Model Performance Comparison")
-    comparison_df = pd.DataFrame({
-        'Model': ['Linear Regression', 'Random Forest'],
-        'R² Score': [pred_results['lr_r2'], pred_results['rf_r2']],
-        'RMSE': [pred_results['lr_rmse'], pred_results['rf_rmse']],
-        'Accuracy': [f"{pred_results['lr_r2']*100:.2f}%", f"{pred_results['rf_r2']*100:.2f}%"]
-    })
-    st.dataframe(comparison_df, use_container_width=True, hide_index=True)
-
-# TAB 3: Financial Analysis
-with tab3:
-    st.header("💰 Financial Ratios Analysis")
-    
-    scores = []
-    for _, row in am.financial_ratios.iterrows():
-        if row['Metric'] == 'Debt/Equity':
-            score = (row['Benchmark'] / row['Value']) * 100 if row['Value'] > 0 else 100
-        else:
-            score = (row['Value'] / row['Benchmark']) * 100
-        scores.append(min(score, 100))
-    
-    am.financial_ratios['Score'] = scores
-    overall_score = am.financial_ratios['Score'].mean()
-    
-    col1, col2, col3 = st.columns([1, 2, 1])
-    
-    with col2:
-        fig = go.Figure(go.Indicator(
-            mode="gauge+number+delta",
-            value=overall_score,
-            domain={'x': [0, 1], 'y': [0, 1]},
-            title={'text': "Financial Health Score"},
-            delta={'reference': 80},
-            gauge={
-                'axis': {'range': [None, 100]},
-                'bar': {'color': "darkblue"},
-                'steps': [
-                    {'range': [0, 60], 'color': "lightgray"},
-                    {'range': [60, 80], 'color': "yellow"},
-                    {'range': [80, 100], 'color': "lightgreen"}
-                ],
-                'threshold': {
-                    'line': {'color': "red", 'width': 4},
-                    'thickness': 0.75,
-                    'value': 90
-                }
-            }
+    if len(filtered_portfolio) >= 2:
+        st.markdown("### Asset Correlation Matrix")
+        fig = go.Figure(data=go.Heatmap(
+            z=corr_matrix,
+            x=filtered_portfolio['Asset'],
+            y=filtered_portfolio['Asset'],
+            colorscale='RdBu',
+            zmid=0,
+            text=np.round(corr_matrix, 2),
+            texttemplate='%{text}',
+            textfont={"size": 10}
         ))
-        fig.update_layout(height=300)
+        fig.update_layout(height=350, margin=dict(l=10, r=10, t=30, b=10))
         st.plotly_chart(fig, use_container_width=True)
-    
-    fig = go.Figure()
-    
-    fig.add_trace(go.Bar(
-        name='Actual',
-        x=am.financial_ratios['Metric'],
-        y=am.financial_ratios['Value'],
-        marker_color='steelblue'
-    ))
-    
-    fig.add_trace(go.Bar(
-        name='Benchmark',
-        x=am.financial_ratios['Metric'],
-        y=am.financial_ratios['Benchmark'],
-        marker_color='lightcoral'
-    ))
-    
-    fig.update_layout(
-        title="Financial Ratios vs Benchmark",
-        xaxis_title="Metrics",
-        yaxis_title="Value",
-        height=400,
-        barmode='group'
-    )
-    
-    st.plotly_chart(fig, use_container_width=True)
-    
-    st.subheader("📋 Detailed Ratios")
-    display_ratios = am.financial_ratios.copy()
-    display_ratios['Score'] = display_ratios['Score'].apply(lambda x: f"{x:.1f}")
-    display_ratios['Status'] = display_ratios['Score'].apply(
-        lambda x: "✅ Good" if float(x) >= 100 else "⚠️ Below"
-    )
-    st.dataframe(display_ratios, use_container_width=True, hide_index=True)
 
-# TAB 4: Anomaly Detection
-with tab4:
-    st.header("🔍 Anomaly Detection")
+# TAB 2: Price Prediction
+with tab2:
+    st.markdown("## 🔮 Machine Learning Price Prediction")
     
-    df_anomaly, anomalies = am.anomaly_detection()
+    col1, col2, col3, col4 = st.columns(4)
+    with col1:
+        st.metric("Historical Period", date_range)
+    with col2:
+        st.metric("Forecast Period", forecast_period)
+    with col3:
+        st.metric("Model R² Score", f"{rf_r2:.4f}" if rf_r2 > 0 else "N/A")
+    with col4:
+        st.metric("Model RMSE", f"{rf_rmse:.2f}" if rf_rmse > 0 else "N/A")
     
-    col1, col2, col3 = st.columns(3)
+    if future_pred is not None:
+        st.markdown("### Price Forecast Chart")
+        fig = go.Figure()
+        
+        # Historical
+        fig.add_trace(go.Scatter(
+            x=historical_df['Date'],
+            y=historical_df['Price'],
+            mode='lines',
+            name='Historical Price',
+            line=dict(color='#667eea', width=2)
+        ))
+        
+        # Forecast
+        future_dates = pd.date_range(
+            historical_df['Date'].iloc[-1], 
+            periods=len(future_pred)+1
+        )[1:]
+        
+        fig.add_trace(go.Scatter(
+            x=future_dates,
+            y=future_pred,
+            mode='lines',
+            name='ML Forecast',
+            line=dict(color='#f59e0b', width=3, dash='dot')
+        ))
+        
+        fig.update_layout(
+            height=400,
+            xaxis_title="Date",
+            yaxis_title="Price (Rp)",
+            hovermode='x unified',
+            legend=dict(x=0, y=1)
+        )
+        
+        st.plotly_chart(fig, use_container_width=True)
+        
+        col1, col2 = st.columns(2)
+        
+        with col1:
+            st.markdown("### Prediction Summary")
+            current_price = historical_df['Price'].iloc[-1]
+            predicted_price = future_pred[-1]
+            price_change = ((predicted_price - current_price) / current_price) * 100
+            
+            st.write(f"**Current Price:** Rp {current_price:,.2f}")
+            st.write(f"**Predicted Price ({forecast_period}):** Rp {predicted_price:,.2f}")
+            st.write(f"**Expected Change:** {price_change:+.2f}%")
+            
+            if price_change > 5:
+                st.success("📈 Strong upward trend predicted")
+            elif price_change > 0:
+                st.info("📊 Moderate upward trend predicted")
+            elif price_change > -5:
+                st.warning("📉 Slight downward trend predicted")
+            else:
+                st.error("⚠️ Strong downward trend predicted")
+        
+        with col2:
+            st.markdown("### Model Performance")
+            st.write(f"**R² Score:** {rf_r2:.4f} (Accuracy: {rf_r2*100:.2f}%)")
+            st.write(f"**RMSE:** Rp {rf_rmse:,.2f}")
+            st.write(f"**Data Points:** {len(historical_df)}")
+            st.write(f"**Algorithm:** Random Forest Regressor")
+            
+            if rf_r2 > 0.8:
+                st.success("✅ Excellent model performance")
+            elif rf_r2 > 0.6:
+                st.info("ℹ️ Good model performance")
+            else:
+                st.warning("⚠️ Model performance could be improved")
+    else:
+        st.warning("⚠️ Insufficient data for prediction. Please select a longer historical period.")
+
+# TAB 3: Anomaly Detection
+with tab3:
+    st.markdown("## 🔍 Anomaly Detection Analysis")
     
+    col1, col2, col3, col4 = st.columns(4)
     with col1:
         st.metric("Total Data Points", len(df_anomaly))
     with col2:
         st.metric("Anomalies Detected", len(anomalies))
     with col3:
-        st.metric("Anomaly Rate", f"{(len(anomalies)/len(df_anomaly))*100:.2f}%")
+        st.metric("Anomaly Rate", f"{(len(anomalies)/len(df_anomaly))*100:.2f}%" if len(df_anomaly) > 0 else "0%")
+    with col4:
+        st.metric("Analysis Period", date_range)
     
+    st.markdown("### Anomaly Detection Chart")
     fig = go.Figure()
     
     normal = df_anomaly[df_anomaly['Anomaly'] == 1]
@@ -511,170 +502,384 @@ with tab4:
         x=normal['Date'],
         y=normal['Returns'],
         mode='markers',
-        name='Normal',
-        marker=dict(size=4, color='blue', opacity=0.5)
+        name='Normal Returns',
+        marker=dict(size=4, color='#3b82f6', opacity=0.5)
     ))
     
-    fig.add_trace(go.Scatter(
-        x=anomalies['Date'],
-        y=anomalies['Returns'],
-        mode='markers',
-        name='Anomaly',
-        marker=dict(size=10, color='red', symbol='x')
-    ))
+    if len(anomalies) > 0:
+        fig.add_trace(go.Scatter(
+            x=anomalies['Date'],
+            y=anomalies['Returns'],
+            mode='markers',
+            name='Anomalies',
+            marker=dict(size=12, color='#ef4444', symbol='x', line=dict(width=2, color='darkred'))
+        ))
     
     fig.update_layout(
-        title="Anomaly Detection Results",
+        height=400,
         xaxis_title="Date",
-        yaxis_title="Returns",
-        height=500,
-        hovermode='closest'
+        yaxis_title="Returns (%)",
+        hovermode='closest',
+        legend=dict(x=0, y=1)
     )
     
     st.plotly_chart(fig, use_container_width=True)
     
     if len(anomalies) > 0:
-        st.subheader("⚠️ Recent Anomalies")
-        recent = anomalies.tail(10).copy()
-        recent['Date'] = recent['Date'].dt.strftime('%Y-%m-%d')
-        recent['Returns'] = recent['Returns'].apply(lambda x: f"{x*100:.2f}%")
-        recent['Price'] = recent['Price'].apply(lambda x: f"Rp {x:,.2f}")
-        st.dataframe(recent[['Date', 'Price', 'Returns', 'Volume']], 
-                    use_container_width=True, hide_index=True)
+        col1, col2 = st.columns(2)
+        
+        with col1:
+            st.markdown("### Recent Anomalies")
+            recent = anomalies.tail(10).copy()
+            recent['Date'] = recent['Date'].dt.strftime('%Y-%m-%d')
+            recent['Returns'] = recent['Returns'].apply(lambda x: f"{x*100:.2f}%")
+            recent['Price'] = recent['Price'].apply(lambda x: f"Rp {x:,.2f}")
+            st.dataframe(recent[['Date', 'Price', 'Returns']], use_container_width=True, hide_index=True)
+        
+        with col2:
+            st.markdown("### Anomaly Statistics")
+            st.write(f"**Largest Positive Anomaly:** {anomalies['Returns'].max()*100:.2f}%")
+            st.write(f"**Largest Negative Anomaly:** {anomalies['Returns'].min()*100:.2f}%")
+            st.write(f"**Average Anomaly Magnitude:** {abs(anomalies['Returns']).mean()*100:.2f}%")
+            st.write(f"**Detection Algorithm:** Isolation Forest")
+            
+            if len(anomalies) > len(df_anomaly) * 0.1:
+                st.warning("⚠️ High anomaly rate detected - investigate market conditions")
+            else:
+                st.success("✅ Normal anomaly rate - portfolio stable")
+    else:
+        st.info("✅ No anomalies detected in the selected period")
 
-# TAB 5: Risk Analysis
+# TAB 4: Risk Analysis
+with tab4:
+    st.markdown("## 🎲 Monte Carlo Risk Analysis")
+    
+    if len(simulations) > 0:
+        col1, col2, col3, col4 = st.columns(4)
+        with col1:
+            st.metric("Simulations", f"{sim_count:,}")
+        with col2:
+            st.metric("Expected Return", f"{np.mean(simulations)*100:.2f}%")
+        with col3:
+            st.metric("VaR 95%", f"{var_95*100:.2f}%", delta=f"{var_95*100:.2f}%", delta_color="inverse")
+        with col4:
+            st.metric("Best Case (95%)", f"{np.percentile(simulations, 95)*100:.2f}%")
+        
+        st.markdown("### Return Distribution")
+        fig = go.Figure()
+        
+        fig.add_trace(go.Histogram(
+            x=simulations * 100,
+            nbinsx=50,
+            name='Return Distribution',
+            marker_color='#8b5cf6',
+            opacity=0.7
+        ))
+        
+        fig.add_vline(x=var_95*100, line_dash="dash", line_color="red", line_width=3,
+                      annotation_text=f"VaR 95%: {var_95*100:.2f}%",
+                      annotation_position="top right")
+        
+        fig.add_vline(x=np.mean(simulations)*100, line_dash="dash", line_color="green", line_width=2,
+                      annotation_text=f"Expected: {np.mean(simulations)*100:.2f}%",
+                      annotation_position="top left")
+        
+        fig.update_layout(
+            height=400,
+            xaxis_title="Annual Return (%)",
+            yaxis_title="Frequency",
+            showlegend=False
+        )
+        
+        st.plotly_chart(fig, use_container_width=True)
+        
+        col1, col2 = st.columns(2)
+        
+        with col1:
+            st.markdown("### Risk Metrics")
+            st.metric("Standard Deviation", f"{np.std(simulations)*100:.2f}%")
+            st.metric("VaR 99% (Worst Case)", f"{np.percentile(simulations, 1)*100:.2f}%", delta_color="inverse")
+            st.metric("Median Return", f"{np.median(simulations)*100:.2f}%")
+            st.metric("Positive Return Probability", f"{(simulations > 0).sum() / len(simulations) * 100:.1f}%")
+        
+        with col2:
+            st.markdown("### Stress Test Scenarios")
+            scenarios = pd.DataFrame({
+                'Scenario': ['Market Crash', 'Bear Market', 'Normal Correction', 'Bull Market', 'Strong Bull'],
+                'Impact': ['-30%', '-15%', '-5%', '+20%', '+40%'],
+                'Portfolio Value': [
+                    f"Rp {total_value*0.7/1e6:.1f}M",
+                    f"Rp {total_value*0.85/1e6:.1f}M",
+                    f"Rp {total_value*0.95/1e6:.1f}M",
+                    f"Rp {total_value*1.2/1e6:.1f}M",
+                    f"Rp {total_value*1.4/1e6:.1f}M"
+                ],
+                'Loss/Gain': [
+                    f"-Rp {total_value*0.3/1e6:.1f}M",
+                    f"-Rp {total_value*0.15/1e6:.1f}M",
+                    f"-Rp {total_value*0.05/1e6:.1f}M",
+                    f"+Rp {total_value*0.2/1e6:.1f}M",
+                    f"+Rp {total_value*0.4/1e6:.1f}M"
+                ]
+            })
+            st.dataframe(scenarios, use_container_width=True, hide_index=True)
+    else:
+        st.warning("⚠️ Select at least 2 assets for risk analysis")
+
+# TAB 5: Executive Summary
 with tab5:
-    st.header("🎲 Monte Carlo Simulation & Risk Analysis")
+    st.markdown("## 📋 Executive Summary Report")
     
-    with st.spinner(f"Running {n_simulations} simulations..."):
-        simulations, var_95, var_99 = am.monte_carlo_simulation(n_simulations, 252)
+    summary_html = f"""
+    <div class="summary-box">
+        <h2>📊 Portfolio Performance Overview</h2>
+        <p><strong>Report Date:</strong> {datetime.now().strftime('%B %d, %Y')}</p>
+        <p><strong>Analysis Period:</strong> {date_range}</p>
+        <p><strong>Assets Under Management:</strong> {len(filtered_portfolio)} assets across {len(selected_sectors)} sectors</p>
+    </div>
+    """
+    st.markdown(summary_html, unsafe_allow_html=True)
     
-    col1, col2, col3, col4 = st.columns(4)
+    # Key Metrics Summary
+    col1, col2, col3, col4, col5 = st.columns(5)
     
     with col1:
-        st.metric("Expected Return", f"{np.mean(simulations)*100:.2f}%")
+        metric_html = f"""
+        <div class="metric-card">
+            <h3>Total Value</h3>
+            <h2>Rp {total_value/1000000:.0f}M</h2>
+            <p>AUM</p>
+        </div>
+        """
+        st.markdown(metric_html, unsafe_allow_html=True)
+    
     with col2:
-        st.metric("VaR (95%)", f"{var_95*100:.2f}%")
+        metric_html = f"""
+        <div class="metric-card">
+            <h3>Expected Return</h3>
+            <h2>{opt_return*100:.2f}%</h2>
+            <p>Annualized</p>
+        </div>
+        """
+        st.markdown(metric_html, unsafe_allow_html=True)
+    
     with col3:
-        st.metric("VaR (99%)", f"{var_99*100:.2f}%")
+        metric_html = f"""
+        <div class="metric-card">
+            <h3>Portfolio Risk</h3>
+            <h2>{opt_risk*100:.2f}%</h2>
+            <p>Volatility</p>
+        </div>
+        """
+        st.markdown(metric_html, unsafe_allow_html=True)
+    
     with col4:
-        st.metric("Best Case (95%)", f"{np.percentile(simulations, 95)*100:.2f}%")
+        metric_html = f"""
+        <div class="metric-card">
+            <h3>Sharpe Ratio</h3>
+            <h2>{opt_sharpe:.2f}</h2>
+            <p>Risk-Adjusted</p>
+        </div>
+        """
+        st.markdown(metric_html, unsafe_allow_html=True)
     
-    fig = go.Figure()
+    with col5:
+        var_value = var_95*100 if len(simulations) > 0 else 0
+        metric_html = f"""
+        <div class="metric-card">
+            <h3>VaR 95%</h3>
+            <h2>{var_value:.2f}%</h2>
+            <p>Max Loss</p>
+        </div>
+        """
+        st.markdown(metric_html, unsafe_allow_html=True)
     
-    fig.add_trace(go.Histogram(
-        x=simulations * 100,
-        nbinsx=50,
-        name='Returns Distribution',
-        marker_color='steelblue'
-    ))
+    st.markdown("---")
     
-    fig.add_vline(x=var_95*100, line_dash="dash", line_color="red", 
-                  annotation_text="VaR 95%")
-    fig.add_vline(x=var_99*100, line_dash="dash", line_color="darkred", 
-                  annotation_text="VaR 99%")
+    # Two column layout for summary
+    col1, col2 = st.columns(2)
     
-    fig.update_layout(
-        title=f"Monte Carlo Simulation Results ({n_simulations} simulations)",
-        xaxis_title="Return (%)",
-        yaxis_title="Frequency",
-        height=500
-    )
+    with col1:
+        st.markdown("### 🎯 Portfolio Composition")
+        
+        # Top 3 holdings
+        top_holdings = filtered_portfolio.nlargest(3, 'Optimal_Allocation')
+        st.write("**Top 3 Holdings:**")
+        for idx, row in top_holdings.iterrows():
+            st.write(f"• **{row['Asset']}** ({row['Sector']}): {row['Optimal_Allocation']:.1f}%")
+        
+        st.write(f"\n**Sector Distribution:**")
+        sector_summary = filtered_portfolio.groupby('Sector')['Optimal_Allocation'].sum().sort_values(ascending=False)
+        for sector, alloc in sector_summary.items():
+            st.write(f"• {sector}: {alloc:.1f}%")
+        
+        st.markdown("### 📈 Performance Metrics")
+        performance_data = {
+            'Metric': ['Expected Annual Return', 'Portfolio Volatility', 'Sharpe Ratio', 'Best Asset', 'Risk Level'],
+            'Value': [
+                f"{opt_return*100:.2f}%",
+                f"{opt_risk*100:.2f}%",
+                f"{opt_sharpe:.2f}",
+                filtered_portfolio.loc[filtered_portfolio['Return'].idxmax(), 'Asset'],
+                "Moderate" if opt_risk*100 < 15 else "High"
+            ]
+        }
+        st.dataframe(pd.DataFrame(performance_data), use_container_width=True, hide_index=True)
     
-    st.plotly_chart(fig, use_container_width=True)
+    with col2:
+        st.markdown("### 🔮 Forecast & Risk Assessment")
+        
+        if future_pred is not None and len(future_pred) > 0:
+            current_price = historical_df['Price'].iloc[-1]
+            predicted_price = future_pred[-1]
+            price_change = ((predicted_price - current_price) / current_price) * 100
+            
+            st.write(f"**Price Forecast ({forecast_period}):**")
+            st.write(f"• Current: Rp {current_price:,.2f}")
+            st.write(f"• Predicted: Rp {predicted_price:,.2f}")
+            st.write(f"• Change: {price_change:+.2f}%")
+            st.write(f"• Model Accuracy: {rf_r2*100:.1f}%")
+        
+        if len(simulations) > 0:
+            st.write(f"\n**Risk Analysis ({sim_count} simulations):**")
+            st.write(f"• Expected Return: {np.mean(simulations)*100:.2f}%")
+            st.write(f"• Value at Risk (95%): {var_95*100:.2f}%")
+            st.write(f"• Best Case (95th percentile): {np.percentile(simulations, 95)*100:.2f}%")
+            st.write(f"• Worst Case (5th percentile): {np.percentile(simulations, 5)*100:.2f}%")
+        
+        st.write(f"\n**Anomaly Detection:**")
+        st.write(f"• Anomalies Found: {len(anomalies)}")
+        st.write(f"• Anomaly Rate: {(len(anomalies)/len(df_anomaly))*100:.2f}%" if len(df_anomaly) > 0 else "0%")
+        st.write(f"• Status: {'⚠️ Review Required' if len(anomalies) > 10 else '✅ Normal'}")
     
-    st.subheader("💥 Stress Testing Scenarios")
+    st.markdown("---")
     
-    scenarios = {
-        'Market Crash (-30%)': -0.30,
-        'Moderate Downturn (-15%)': -0.15,
-        'Normal Volatility (-5%)': -0.05,
-        'Bull Market (+20%)': 0.20,
-        'Strong Bull (+40%)': 0.40
-    }
+    # Recommendations
+    st.markdown("### 💡 Key Recommendations")
     
-    stress_results = []
-    for scenario, impact in scenarios.items():
-        new_value = total_value * (1 + impact)
-        loss = total_value - new_value
-        stress_results.append({
-            'Scenario': scenario,
-            'Impact': f"{impact*100:.0f}%",
-            'New Value': f"Rp {new_value/1000000:.1f}M",
-            'Change': f"Rp {loss/1000000:.1f}M"
-        })
+    recommendations = []
     
-    st.dataframe(pd.DataFrame(stress_results), use_container_width=True, hide_index=True)
-
-# TAB 6: Reports
-with tab6:
-    st.header("📑 Comprehensive Reports")
+    # Sharpe ratio recommendation
+    if opt_sharpe > 1.5:
+        recommendations.append(("✅ Excellent", "Portfolio shows excellent risk-adjusted returns. Maintain current allocation strategy."))
+    elif opt_sharpe > 1.0:
+        recommendations.append(("ℹ️ Good", "Portfolio has good risk-adjusted returns. Consider minor rebalancing for optimization."))
+    else:
+        recommendations.append(("⚠️ Review", "Portfolio risk-adjusted returns could be improved. Consider rebalancing towards higher Sharpe ratio assets."))
     
-    st.subheader("📊 Executive Summary")
+    # Risk recommendation
+    if opt_risk * 100 > 18:
+        recommendations.append(("⚠️ High Risk", "Portfolio volatility is high. Consider adding more defensive assets to reduce risk."))
+    elif opt_risk * 100 < 10:
+        recommendations.append(("ℹ️ Low Risk", "Portfolio is conservative. Consider adding growth assets if higher returns are desired."))
+    else:
+        recommendations.append(("✅ Balanced", "Portfolio risk level is well-balanced for moderate growth objectives."))
     
-    summary_col1, summary_col2 = st.columns(2)
+    # Diversification recommendation
+    if len(filtered_portfolio) < 4:
+        recommendations.append(("⚠️ Diversification", "Portfolio concentration is high. Consider adding more assets for better diversification."))
+    else:
+        recommendations.append(("✅ Diversified", "Portfolio is well-diversified across multiple assets and sectors."))
     
-    with summary_col1:
-        st.markdown(f"""
-        ### Portfolio Overview
-        - **Total Assets**: Rp {total_value:,.0f}
-        - **Number of Holdings**: {len(am.portfolio)}
-        - **Expected Return**: {opt_return*100:.2f}%
-        - **Portfolio Risk**: {opt_risk*100:.2f}%
-        - **Sharpe Ratio**: {opt_sharpe:.2f}
-        """)
+    # Anomaly recommendation
+    if len(anomalies) > len(df_anomaly) * 0.08:
+        recommendations.append(("⚠️ Market Volatility", "High anomaly rate detected. Monitor market conditions closely and consider defensive positions."))
     
-    with summary_col2:
-        st.markdown(f"""
-        ### Risk Metrics
-        - **VaR (95%)**: {var_95*100:.2f}%
-        - **VaR (99%)**: {var_99*100:.2f}%
-        - **Financial Health Score**: {overall_score:.1f}/100
-        - **Anomalies Detected**: {len(anomalies)}
-        - **Status**: ✅ Healthy
-        """)
+    # Forecast recommendation
+    if future_pred is not None and len(future_pred) > 0:
+        price_change = ((future_pred[-1] - historical_df['Price'].iloc[-1]) / historical_df['Price'].iloc[-1]) * 100
+        if price_change > 10:
+            recommendations.append(("📈 Bullish", "ML forecast shows strong upward trend. Current positions look favorable."))
+        elif price_change < -10:
+            recommendations.append(("📉 Bearish", "ML forecast indicates downward trend. Consider risk mitigation strategies."))
     
-    st.subheader("💾 Export Data")
+    for status, recommendation in recommendations:
+        rec_html = f"""
+        <div class="recommendation-box">
+            <strong>{status}:</strong> {recommendation}
+        </div>
+        """
+        st.markdown(rec_html, unsafe_allow_html=True)
+    
+    st.markdown("---")
+    
+    # Action Items
+    st.markdown("### 📝 Action Items")
+    
+    col1, col2 = st.columns(2)
+    
+    with col1:
+        st.markdown("**Short Term (1-3 months):**")
+        st.write("☐ Review and rebalance portfolio quarterly")
+        st.write("☐ Monitor top performing assets")
+        st.write("☐ Track anomaly patterns")
+        st.write("☐ Adjust based on ML forecasts")
+    
+    with col2:
+        st.markdown("**Long Term (3-12 months):**")
+        st.write("☐ Diversify into new sectors if needed")
+        st.write("☐ Optimize for better Sharpe ratio")
+        st.write("☐ Review risk tolerance annually")
+        st.write("☐ Update investment strategy")
+    
+    st.markdown("---")
+    
+    # Download Report
+    st.markdown("### 📥 Export Report")
     
     col1, col2, col3 = st.columns(3)
     
     with col1:
-        csv = am.portfolio.to_csv(index=False)
+        csv_portfolio = filtered_portfolio.to_csv(index=False)
         st.download_button(
-            label="📥 Download Portfolio CSV",
-            data=csv,
-            file_name="portfolio_data.csv",
+            label="📊 Download Portfolio Data",
+            data=csv_portfolio,
+            file_name=f"portfolio_report_{datetime.now().strftime('%Y%m%d')}.csv",
             mime="text/csv",
             use_container_width=True
         )
     
     with col2:
-        csv = am.financial_ratios.to_csv(index=False)
-        st.download_button(
-            label="📥 Download Financial Ratios CSV",
-            data=csv,
-            file_name="financial_ratios.csv",
-            mime="text/csv",
-            use_container_width=True
-        )
-    
-    with col3:
         if len(anomalies) > 0:
-            csv = anomalies.to_csv(index=False)
+            csv_anomalies = anomalies.to_csv(index=False)
             st.download_button(
-                label="📥 Download Anomalies CSV",
-                data=csv,
-                file_name="anomalies.csv",
+                label="🔍 Download Anomalies",
+                data=csv_anomalies,
+                file_name=f"anomalies_{datetime.now().strftime('%Y%m%d')}.csv",
                 mime="text/csv",
                 use_container_width=True
             )
+    
+    with col3:
+        # Create summary report
+        summary_text = f"""EXECUTIVE SUMMARY REPORT
+Generated: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}
 
-# Footer
-st.markdown("---")
-st.markdown("""
-<div style='text-align: center; color: #666; padding: 20px;'>
-    <p><strong>Asset Management & Financial Analysis ML Dashboard</strong></p>
-    <p>Powered by Machine Learning | Built with Streamlit</p>
-    <p>⚠️ Disclaimer: This is for educational purposes. Not financial advice.</p>
-</div>
-""", unsafe_allow_html=True)
+PORTFOLIO OVERVIEW
+Total Assets: Rp {total_value:,.0f}
+Number of Holdings: {len(filtered_portfolio)}
+Sectors: {', '.join(selected_sectors)}
+
+PERFORMANCE METRICS
+Expected Return: {opt_return*100:.2f}%
+Portfolio Risk: {opt_risk*100:.2f}%
+Sharpe Ratio: {opt_sharpe:.2f}
+
+RISK ANALYSIS
+VaR 95%: {var_95*100:.2f}%
+Anomalies Detected: {len(anomalies)}
+
+TOP HOLDINGS
+{chr(10).join([f"{row['Asset']}: {row['Optimal_Allocation']:.2f}%" for _, row in filtered_portfolio.nlargest(5, 'Optimal_Allocation').iterrows()])}
+        """
+        
+        st.download_button(
+            label="📋 Download Summary",
+            data=summary_text,
+            file_name=f"executive_summary_{datetime.now().strftime('%Y%m%d')}.txt",
+            mime="text/plain",
+            use_container_width=True
+        )
+    
+    st.markdown("---")
+    st.caption("💡 **Disclaimer:** This analysis is for educational purposes only and should not be considered as financial advice. Always consult with a qualified financial advisor before making investment decisions.")
